@@ -26,19 +26,37 @@ def test_verify_password_with_garbage_hash_is_false():
 
 
 def test_access_token_roundtrip():
-    token = security.create_access_token("a@b.com")
-    assert security.decode_access_token(token) == "a@b.com"
+    token = security.create_access_token("a@b.com", 3)
+    assert security.decode_access_token(token) == security.AccessClaims("a@b.com", 3)
+    assert jwt.decode(token, options={"verify_signature": False})["ver"] == 3
 
 
 def test_access_token_expired():
     old = datetime.now(UTC) - timedelta(days=3)
-    token = security.create_access_token("a@b.com", now=old)
+    token = security.create_access_token("a@b.com", 0, now=old)
     assert security.decode_access_token(token) is None
+
+
+def _signed(payload: dict) -> str:
+    return jwt.encode(payload, get_settings().jwt_secret, algorithm="HS256")
+
+
+def test_access_token_without_ver_is_rejected():
+    # Formato anterior ao M3 (e o do Spring): assinatura válida, mas sem `ver`.
+    exp = datetime.now(UTC) + timedelta(hours=1)
+    assert security.decode_access_token(_signed({"sub": "a@b.com", "exp": exp})) is None
+
+
+def test_access_token_with_non_integer_ver_is_rejected():
+    exp = datetime.now(UTC) + timedelta(hours=1)
+    for ver in ("0", 1.0, True, None):
+        token = _signed({"sub": "a@b.com", "exp": exp, "ver": ver})
+        assert security.decode_access_token(token) is None, ver
 
 
 def test_access_token_wrong_signature():
     token = jwt.encode(
-        {"sub": "a@b.com", "exp": datetime.now(UTC) + timedelta(hours=1)},
+        {"sub": "a@b.com", "ver": 0, "exp": datetime.now(UTC) + timedelta(hours=1)},
         "x" * 40,
         algorithm="HS256",
     )

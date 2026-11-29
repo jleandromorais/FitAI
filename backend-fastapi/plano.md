@@ -1,6 +1,6 @@
 # Plano da migração FitAI: Spring Boot → FastAPI
 
-Objetivo: portfólio · Pasta: `backend-fastapi/` (o Spring em `backend/` fica intocado) · Última atualização: 2026-11-22
+Objetivo: portfólio · Pasta: `backend-fastapi/` (o Spring em `backend/` fica intocado) · Última atualização: 2026-11-28
 
 ## Visão geral
 
@@ -10,14 +10,127 @@ Objetivo: portfólio · Pasta: `backend-fastapi/` (o Spring em `backend/` fica i
 | 2 | Autenticação (`/auth`, JWT, Google, rate limit) + CI | 🟡 Implementado (2026-11-22); falta validar a CI no GitHub e o contrato contra o Spring |
 | 3 | Workouts e sessions | 🟡 Implementado (2026-11-22); falta rodar o script de contrato contra o Spring |
 | 4 | Progress, streak, medidas, fotos e metas | 🟡 Implementado (2026-11-22); falta rodar o script de contrato contra o Spring |
-| 5 | Geração de treino por IA + mensageria Kafka | 📝 Plano pronto, para 2026-11-23 |
-| 6 | Rotação de segredos e README comparativo Spring × FastAPI | ⏳ Pendente |
+| 5 | Geração de treino por IA + mensageria Kafka | 🟡 Implementado (2026-11-27): ida e volta confirmada com o Redpanda (worker simulado); falta testar com o worker real + Groq e rodar o contrato contra o Spring |
+| 6 | Rotação de segredos e README comparativo Spring × FastAPI | 🟡 Documentação feita (2026-11-27: `README-COMPARATIVO.md` e `ARCHITECTURE-FASTAPI.md`); falta a rotação de segredos (ação do Leandro) |
+
+## Plano de hoje (2026-11-27)
+
+Status: **aprovado em 2026-11-27** ("pode seguir"): D14 a D18 conforme as recomendações; `plano-passo-2.md` mantido (sem decisão). Regra nova: `plano.md` e `leandro-fit.md` são atualizados **a cada sub-passo executado**, não só no fim. Meta: fechar o passo 5 (geração por IA + Kafka) e deixar o passo 6 encaminhado. Detalhes técnicos do passo 5 estão na seção "Passo 5" abaixo. O agente não commita; a cada bloco eu sugiro a mensagem de commit.
+
+| Bloco | O que | Quem | Tempo estimado |
+|---|---|---|---|
+| A | Preparação: subir `postgres` e `redpanda`, rodar `pytest` e anotar o tempo, investigar a suíte lenta (8 min) se continuar assim, atualizar `leandro-fit.md`, silenciar o aviso do alembic | agente | ~40 min |
+| B | **Você:** aprovar D14 a D18 (ou "pode seguir com as recomendadas") e decidir sobre apagar o `plano-passo-2.md` | você | 2 min |
+| C | Passo 5, passos 1 a 5 do plano: config, `aiokafka`, schemas, repositório, `enqueue` e `handle_result` com publisher falso. Tudo testável sem Kafka | agente | ~2 h |
+| D | Passo 5, passos 6 a 9: producer/consumer reais, `lifespan`, auditoria Kafka, teste de ida e volta com o Redpanda (worker simulado) | agente | ~1,5 h |
+| E | Fechamento do passo 5: `ruff`, `pytest`, `/docs`, README, cenários no `contract_test.py`, atualizar este plano e o Histórico | agente | ~30 min |
+| F | Passo 6 (parte de código): README comparativo Spring × FastAPI e `ARCHITECTURE-FASTAPI.md`. Só se sobrar tempo | agente | ~1 h |
+
+**Progresso de hoje (atualizado a cada sub-passo):**
+- [x] A1. `postgres` e `redpanda` no ar. O Docker Desktop estava desligado e foi iniciado pelo agente; a imagem do Redpanda foi baixada; `rpk cluster health` = healthy. O compose publica a porta **9092 do host → 19092 do container** (listener externo), relevante para o bloco D.
+- [x] A2. Suíte: hoje a 1ª medição deu **195 s** para 258 testes (não os ~490 s da última vez; o tempo varia bastante com o estado do Docker Desktop). O `--durations` mostrou que o grosso era **setup**, inclusive de testes unitários puros (até 4 s). Causa principal: a fixture autouse `_clean_users` fazia `TRUNCATE users RESTART IDENTITY CASCADE` antes de **cada** teste; o TRUNCATE recria os arquivos das 10 tabelas e índices e custa ~0,2 s mesmo com tabelas vazias (com picos de segundos no disco do Docker/WSL2), contra ~0,02 s de um `DELETE`. Correção: `DELETE FROM users` (todas as FKs têm `ON DELETE CASCADE`) + `setval` das sequências para manter o reinício dos ids; teste-guarda novo em `test_schema.py` confere que toda FK cascateia a partir de `users`. Resultado: **73 s para 259 testes**. Custos restantes (não alterados, porque mudariam o comportamento testado): BCrypt com custo 10 (~0,1 s por hash, um por `register`/`login`; os testes de rate limit fazem 11 cada) e o `engine.dispose()` por teste (necessário porque cada teste tem seu event loop).
+- [x] A3. `path_separator = os` no `alembic.ini`; `alembic upgrade head` roda limpo com `-W error::DeprecationWarning` (alembic 1.20.1)
+- [x] A4. `leandro-fit.md` atualizado: estado atual (passos 1–4 implementados, 259 testes, passo 5 em andamento, 6 pendente) e nova regra de trabalho "atualizar `plano.md` e Estado atual a cada sub-passo"
+- [x] A5. `plano-passo-2.md` mantido (sem decisão do Leandro; não apagado)
+- [x] C1. Config Kafka (`kafka_bootstrap_servers`, SASL usuário/senha, 3 tópicos e o grupo, todos opcionais, com os padrões do Spring; `kafka_enabled`), `aiokafka>=0.11` no pyproject (0.15.0 instalou no Windows por wheel, sem plano B), `.env.example` com `KAFKA_BOOTSTRAP_SERVERS` vazio e SASL comentado com `CHANGE_ME`, `conftest.py` força Kafka desligado, `TooManyRequestsError(..., retry_after=60)` com teste de 3600
+- [x] C2. `app/schemas/generation.py`: pedido com listas fechadas (igualdade com o texto inteiro, mensagens exatas do Spring), `WorkoutGenerationJobDto`, `GeneratedWorkout/Exercise/Set` (formato do `WorkoutRequest`, sem validação de entrada), eventos de pedido e resultado. Releitura do Spring e do worker confirmou os nomes; 40 testes em `tests/test_generation_schemas.py` (inclui comparação literal das chaves com o `consumer.js` e os records Java)
+- [x] C3. `app/repositories/generation.py` (job por id e usuário, job + e-mail do dono para o D17, contagem `created_at >` limite), `app/messaging/generation.py` (`RequestPublisher` Protocol + `UnavailableRequestPublisher`), `app/services/generation.py` (`get_status`, `to_dto`, `read_workouts`), rota `GET /workout-generation-jobs/{id}` registrada no `main.py`; 12 testes (PENDING, DONE, FAILED, `result_json` corrompido → `workouts: null`, outro usuário e inexistente → 404, id inválido → 400, sem token → 401)
+- [x] C4. `GenerationService.enqueue` + `POST /workout-generation-jobs` (202): cota de 10/hora contada no banco (`created_at >` agora − 1 h, relógio injetável) com 429 e `Retry-After: 3600`; job PENDING com `request_params` no formato do Jackson; commit antes de publicar (D16, provado por um publisher falso que lê o job numa sessão separada); falha ou exceção do publisher → FAILED numa 2ª transação, ainda 202; sem override, o publisher indisponível dá 202 FAILED (D18). 13 testes novos (cota com 10/11, borda de 1 h exata, por usuário, jobs FAILED contam, 429 não cria job; validação, JSON malformado, 401, isolamento)
+- [x] C5. `handle_result(raw, *, session_factory, clock)` em `app/services/generation.py`, função isolada que **nunca lança**: DONE (grava `result_json`, limpa erro), FAILED (grava erro, limpa treinos), PENDING/PROCESSING (só status), job inexistente, sem `jobId`, status desconhecido (inclui minúsculas e `null`), D17 (e-mail diferente, `null` ou com outra caixa → descarta), JSON malformado/bytes inválidos/tipos errados/`completedAt` inválido/tombstone, `jobId` além de int64, fábrica de sessão quebrada. Lê o job com `SELECT ... FOR UPDATE`. 25 testes em `tests/test_generation_result.py`. **Suíte: 350 testes em 102 s; ruff limpo. Bloco C concluído; paro aqui (próximo: bloco D).**
+- [x] D6. `app/messaging/kafka.py`: `client_options` (SASL_SSL/PLAIN só com usuário **e** senha, senão PLAINTEXT), `create_producer` (`acks="all"`), `create_result_consumer` (grupo do config, `earliest`, auto commit), `ResultConsumer` (loop que captura toda exceção, loga com traceback, para o consumer, recria e reconecta com backoff 1 s → 30 s; erro do handler numa mensagem só loga e segue) e `KafkaRuntime` (producer compartilhado conectando em segundo plano com backoff, para a API subir com o broker fora). `KafkaRequestPublisher` em `app/messaging/generation.py`: `send_and_wait` com `wait_for` de 5 s, chave = `jobId` em texto, False em timeout, erro ou producer ainda não conectado
+- [x] D7. `lifespan` no `main.py`: sem `KAFKA_BOOTSTRAP_SERVERS` guarda no `app.state` o publisher indisponível e o de log (D18) e não cria tarefa; com Kafka sobe o `KafkaRuntime` e liga os publishers Kafka; no fim cancela as tarefas e para producer e consumer. `get_request_publisher` e `get_audit_publisher` leem do `app.state` (com fallback), então os `dependency_overrides` dos testes continuam valendo
+- [x] D8. `KafkaAuditPublisher` em `app/messaging/audit.py`: chave = `userEmail`, valor `{eventType, userEmail, occurredAt, details}` (mesma ordem do record `AuditEvent`), `occurredAt` ISO com `Z`; fire-and-forget como o Spring (só espera entrar no buffer, até 2 s; falha de entrega vira `warning` num callback). Sem Kafka continua o `LoggingAuditPublisher`. 21 testes novos em `tests/test_messaging_kafka.py` (fábrica, publishers com timeout/erro/sem producer, auditoria falhando sem quebrar cadastro e login, consumer sobrevivendo a exceção do handler e a queda de conexão, `handle_result` real com lixo, runtime com retry e encerramento limpo, lifespan sem e com Kafka falso)
+- [x] D9. `tests/test_generation_kafka_integration.py` (marker `integration` registrado no `pyproject.toml`; pulado se `KAFKA_BOOTSTRAP_SERVERS` não vier do ambiente do processo, guardado no `conftest.py` antes de ser zerado). Endereço do host: **`localhost:9092`** (a 9092 do host cai no listener `external` 19092 do container, que se anuncia como `localhost:9092`; compose não alterado). Tópicos e grupo exclusivos por execução (`it-<uuid>.*`, criados por admin client antes de a app subir). Roda o `lifespan` real: POST → pedido no tópico com chave = jobId e as 8 chaves do worker; produtor de teste simula o worker publicando DONE; o consumer da app aplica e o GET passa a mostrar DONE com os treinos; confere também o `user.registered` no tópico de auditoria e que nenhuma tarefa Kafka sobra. **Passou de verdade contra o Redpanda do compose (3 execuções, ~3–5 s cada).** Comando: `$env:KAFKA_BOOTSTRAP_SERVERS="localhost:9092"; .venv\Scripts\python -m pytest -m integration`. Suíte: **371 passados + 1 pulado em 50 s** sem a variável; **372 passados em 49 s** com ela; ruff limpo. **Bloco D concluído.**
+- [x] E. Fechamento do passo 5: `ruff check` e `ruff format --check` limpos (79 arquivos); **`pytest`: 374 passados + 1 pulado em 50 s** (52 s de relógio) sem Kafka e **375 passados em 50 s** com `KAFKA_BOOTSTRAP_SERVERS=localhost:9092`. `/docs`: as 2 rotas com tag `workout-generation`, resumo, descrição, exemplos nos schemas e respostas 202/400/401/429 e 200/400/401/404; **o 422 automático do FastAPI foi tirado do OpenAPI de todas as rotas** (a API responde 400, nunca 422), com 3 testes em `tests/test_openapi.py`. README: seção de geração, "Kafka / Redpanda (opcional)", variáveis Kafka, como rodar o teste `integration`. `.env.example`: comentário do endereço e de que os testes ignoram o `.env` para Kafka (os placeholders `CHANGE_ME` do SASL já estavam). `scripts/contract_test.py`: 12 cenários de geração (POST válido e GET do próprio job comparando só formato, 404, id não numérico, cada campo fora da lista, sem campos, sem token), com só **um** POST válido por backend para não gastar Groq nem cota. Smoke: rodei esses cenários contra um uvicorn real com o Kafka ligado (Redpanda) e o job ficou `PENDING` (publicado; sem worker); **não foi executado contra o Spring**. **Passo 5 implementado.**
+- [x] F. Passo 6, parte de documentação: `README-COMPARATIVO.md` (números medidos, stack com as versões instaladas, mapeamento de conceitos Spring → FastAPI, D1–D18 com o porquê, desvios de contrato, Kafka igual/diferente, o que não foi verificado) e `ARCHITECTURE-FASTAPI.md` (camadas, fluxo de uma requisição, fluxo da geração em mermaid, autenticação, erros, regra do `WorkoutSession`, testes e CI, limitações). Conferidos contra o código: 25 `@*Mapping` no Spring e 26 operações no OpenAPI do FastAPI; o Spring não tem springdoc; 136 `@Test` no Spring **contados, não executados**. README aponta para os dois. Nenhum valor de segredo citado. **Rotação de segredos não feita (ação do Leandro).**
+
+**Em paralelo, só você (não bloqueia o agente):**
+- [ ] Push da branch `feat/fastapi-backend` e ver o CI no GitHub
+- [ ] Rotacionar os segredos (SendGrid, `jwt.secret`, senha do Postgres)
+- [ ] Rodar `scripts/contract_test.py` contra o Spring e testar o frontend com `NEXT_PUBLIC_API_URL=http://localhost:8000`
+
+**Ordem e pontos de parada:** A, B, C, D, E, F. Paro ao fim de C e de D para mostrar o resultado. Se o `aiokafka` não instalar no Windows, uso `confluent-kafka` (plano B) e aviso.
+
+**Não vai ser feito hoje:** deploy no Railway/Fly.io, teste com a Groq real (precisa da chave), teste do Google com token real, rotação de segredos (são ações suas).
+
+**Critério de fim do dia:** `pytest` verde e `ruff` limpo, as 2 rotas de geração conforme o contrato, app sobe e testa sem Kafka, ida e volta confirmada com o Redpanda, plano e Histórico atualizados.
+
+## Auditoria do Guardian (2026-11-28)
+
+O repositório **já é público** no GitHub. Não há segredo real nos arquivos pendentes de commit. Resultado: 1 alto, 9 médios, 10 baixos e 1 informativo.
+
+- [ ] **A1 (alto, bloqueia):** um `jwt.secret` literal está no histórico público (commit `1a5dc06`). Ação do Leandro: trocar o `JWT_SECRET` de produção no Spring e na Vercel.
+- [x] **M1 (corrigido em 2026-11-28):** o placeholder do `.env.example` passa como `JWT_SECRET` (39 caracteres). Recusar valores começando com `CHANGE`.
+- [x] **M2 (corrigido em 2026-11-28):** sem SendGrid, o link de reset (com o token) vai para o log. Criar `APP_ENV` e exigir SendGrid em produção.
+- [x] **M3 (corrigido em 2026-11-28):** o access token de 24 h sobrevive ao reset de senha e não há rota de logout. Adicionar `token_version` e `POST /auth/logout`.
+- [ ] **M4:** senha do Postgres e portas abertas em todas as interfaces no compose. Ação do Leandro (o agente não altera o compose).
+- [ ] **M5 e M6 (LGPD):** falta exclusão de conta (`DELETE /users/me`), os blobs ficam órfãos e o e-mail aparece em logs, nas chaves do Kafka e nos caminhos do Blob.
+- [ ] **M7:** a rota de imagem do frontend aceita qualquer store `*.blob.vercel-storage.com` e SVG.
+- [ ] **M8:** `npm audit` mostra 1 crítica no `next` (frontend) e 1 no `proxy-addr` (worker).
+- [x] **M9 (corrigido em 2026-11-28):** listas e `notes` sem limite de tamanho nos schemas de workout.
+- [ ] Baixos B1 a B10 e I1 (pendentes). As 4 correções de texto foram feitas em 2026-11-28 no `ARCHITECTURE-FASTAPI.md` e no `README-COMPARATIVO.md`. Detalhes no relatório do Guardian.
+
+## Correções de segurança (2026-11-28)
+
+Aprovado pelo Leandro: corrigir no FastAPI **M1, M2, M3, M9** e as **4 correções de texto**. Spring, frontend, worker e compose não mudam. O agente não commita.
+
+| Item | Arquivos | Decisão |
+|---|---|---|
+| M1 | `app/core/config.py`, `.env.example`, `tests/test_config.py` (novo) | Validador do `JWT_SECRET`: recusa valor que comece com `CHANGE` (sem diferenciar maiúsculas, ignorando espaços à esquerda) e exige **32 bytes** UTF-8 ou mais. Mínimo mantido em 32 para não quebrar `.env`/CI existentes: o `.env` local (64 bytes, não começa com `CHANGE`) e o do workflow (`ci-only-...`, 52 bytes) passam, então o workflow **não** muda. O `.env.example` mantém um placeholder `CHANGE_ME...`, agora recusado de propósito. |
+| M2 | `app/core/config.py`, `app/services/email.py`, `tests/conftest.py`, testes de e-mail e config | `app_env: Literal["development","test","production"] = "development"` (`APP_ENV`). Em `production` sem `SENDGRID_API_KEY` a validação de settings falha e a app não sobe. Sem SendGrid (dev/test), o log traz o link com o token **mascarado** (6 primeiros caracteres + `...`). O link **completo** só é logado quando `APP_ENV=development` foi definido **explicitamente** (variável ou `.env`), não pelo padrão: um deploy que esqueça `APP_ENV` e a chave não vaza o token. Escolhido em vez de "só em DEBUG" porque o app não configura logging próprio (só WARNING aparece por padrão) e o DEBUG ficaria invisível para o dev ou, se ligado em produção, vazaria. `conftest.py` passa a definir `APP_ENV=test`. |
+| M3 | `alembic/versions/0002_user_token_version.py` (novo), `app/models/user.py`, `app/core/security.py`, `app/api/deps.py`, `app/services/auth.py`, `app/api/routes/auth.py`, `tests/test_auth_logout_token_version.py` (novo), testes existentes de JWT | Coluna `users.token_version` (int, not null, default 0) na migration **0002** (só no banco do FastAPI). Claim `ver` no JWT; `get_current_user` recusa token sem `ver` ou com `ver` diferente do banco (401 `"Token inválido ou expirado."`, mesmo corpo do token inválido). Reset de senha incrementa `token_version` (incremento atômico em SQL). **`POST /auth/logout`** (autenticado): incrementa `token_version`, apaga o refresh token e responde **204**. Validade do access token mantida em **24 h** (o `lib/api.ts` só tenta refresh em 401); reduzir fica como recomendação. |
+| M9 | `app/schemas/workout.py`, `tests/test_workouts_limits.py` (novo) | Limites folgados: `exercises` ≤ 50, `sets` por exercício ≤ 20, `tags` ≤ 20 (cada uma já ≤ 255), `notes` da sessão ≤ 2000 caracteres; os mesmos 50/20 valem para `exercises`/`sets` do `SessionRequest`. Lidos antes: o frontend não limita nada disso (exercícios e séries são adicionados sem teto, as tags vêm de 6 opções fixas, o `<textarea>` de notas não tem `maxLength`), e o Spring não tem `@Size` nessas listas. Nomes e strings já estavam limitados a 255 (`code` a 2). Erro: 400 `{"error":"Dados inválidos.","fields":{...}}` com a mensagem padrão do Pydantic, igual aos limites de 255 já existentes. |
+| Textos | `ARCHITECTURE-FASTAPI.md`, `README-COMPARATIVO.md`, `README.md`, `.env.example` | As 4 correções do Guardian (existência de conta descobrível pelo `/auth/register`; esqueci-a-senha só aproxima o tempo, e o reset agora invalida o access token; placeholder recusado; link só em dev e produção exige SendGrid) + logout, `APP_ENV` e as variáveis novas. |
+
+**Desvios de contrato (todos aditivos ou mais restritivos, sem quebrar o frontend):**
+1. `POST /auth/logout` (204) é rota nova; o Spring não tem. O frontend não a chama hoje.
+2. Access token emitido pelo FastAPI ganha o claim `ver`; tokens sem `ver` (inclusive de antes desta mudança) passam a dar 401. Na prática: quem estava logado no FastAPI faz login de novo uma vez (o frontend já faz refresh em 401, e o refresh continua válido, então o efeito é transparente).
+3. O reset de senha invalida também o access token (no Spring só o refresh).
+4. Limites de tamanho em `exercises`, `sets`, `tags` e `notes` (o Spring não limita): 400 acima do teto.
+
+**Riscos:** consulta extra nenhuma (o `get_current_user` já carregava o usuário); `downgrade` da 0002 apaga a coluna (perde só as versões). Não muda o Spring.
+
+**Progresso:**
+- [x] M1. Validador em `config.py` (recusa `CHANGE*`, exige 32 bytes, mensagem com o comando para gerar); `.env.example` comentado. Conferidos sem imprimir: o `.env` local e o `JWT_SECRET` do workflow passam, workflow inalterado. 12 testes em `tests/test_config.py` (inclui o placeholder lido do próprio `.env.example` e a contagem por bytes)
+- [x] M2. `app_env` (`APP_ENV`) com `model_validator` que derruba a config em `production` sem `SENDGRID_API_KEY`; `Settings.log_full_reset_link` (só `development` **explícito**, via `model_fields_set`); `mask_token` em `services/email.py`; `conftest.py` com `APP_ENV=test`. 5 testes de config (no mesmo `test_config.py`) e 5 de e-mail (mascarado em `test`, mascarado com `development` implícito, completo com `development` explícito, nada do token com SendGrid, `mask_token`); o teste antigo do link cru foi substituído. O `.env` local não tem `APP_ENV`: o Leandro precisa adicionar `APP_ENV=development` para ver o link inteiro
+- [x] M3. Migration `0002_user_token_version` (`server_default 0`, NOT NULL; `downgrade` remove a coluna); `User.token_version`; `create_access_token(email, version)` e `decode_access_token` → `AccessClaims(email, version)` exigindo `ver` inteiro (recusa `"0"`, `1.0`, `true`, `null`); `get_current_user` compara com o banco; `_bump_token_version` faz `token_version = token_version + 1` no próprio UPDATE (atômico); reset e `POST /auth/logout` (204, apaga o refresh) incrementam. 10 testes em `tests/test_auth_logout_token_version.py` (reset invalida o access antigo; forgot sozinho não invalida; logout invalida access e refresh e é idempotente com 401; vale para todos os tokens do usuário; login e refresh depois do logout; não afeta outro usuário; logout sem token; token sem `ver`; versão diferente), 2 em `test_security.py` e 1 em `test_schema.py` (default 0 em INSERT cru); testes antigos ajustados para `.email`. No banco de dev: `upgrade head` → `downgrade -1` → `upgrade head` ok (está em `0002`)
+- [x] M9. Constantes `MAX_EXERCISES=50`, `MAX_SETS_PER_EXERCISE=20`, `MAX_TAGS=20`, `MAX_NOTES_CHARS=2000` em `schemas/workout.py`; `Field(max_length=...)` em `WorkoutRequest.exercises/tags`, `SessionRequest.exercises/notes` e `ExerciseSessionDto.sets`. O teto de séries do treino ficou num `ExerciseRequestDto` (subclasse usada só na entrada): a resposta continua com `ExerciseDto` sem teto, para um treino antigo com mais séries nunca virar 500 na leitura (no OpenAPI aparece o schema novo `ExerciseRequestDto`, mesmo JSON). Mensagem: a padrão do Pydantic em `fields` (`exercises`, `exercises.0.sets`, `tags`, `notes`), como os limites de 255 já existentes. 10 testes em `tests/test_workouts_limits.py` (no limite passa, acima dá 400, em POST, PUT e sessão)
+- [x] Textos. `ARCHITECTURE-FASTAPI.md`: linhas de Login (enumeração ainda possível pelo `/auth/register`), Access token (`ver`, 32 bytes, placeholder recusado), Reset (token mascarado, produção exige SendGrid, tempo só aproximado com um UPDATE a mais, reset invalida o access), linha nova de Logout e de `APP_ENV`, limites de treino, recomendação de validade menor, alembic `0002`. `README-COMPARATIVO.md`: D4 revisado, 27 operações, Alembic `0002`, desvios novos e o parágrafo de enumeração. `README.md`: rota de logout, `ver`, limites, `APP_ENV`, `JWT_SECRET` em bytes e recusa do `CHANGE`. `.env.example`: `APP_ENV=development` com comentários, nota do placeholder e do SendGrid em produção. Desvio 7 do passo 2 marcado como revisado
+- [x] Verificação final (ruff, pytest, integração Kafka, `alembic upgrade head` / `downgrade -1`): feita pelo orquestrador (ver Histórico, 414 + 1 pulado, head `0002`)
+
+## Deploy no Railway (2026-11-28)
+
+Escolha do Leandro: **Railway** com o **Postgres do Railway**. O agente só prepara arquivos e docs; criar projeto, serviço e variáveis é ação do Leandro. Spring, frontend, worker e compose não mudam.
+
+| Item | Arquivo | Decisão |
+|---|---|---|
+| Imagem | `Dockerfile` | `python:3.11-slim`, 2 estágios: o 1º cria um venv e instala o pacote **sem `[dev]`**; o 2º copia só o venv, `app/`, `alembic/` e `alembic.ini`. Usuário `app` sem privilégio. `CMD` em forma shell para expandir `$PORT` (padrão 8000) |
+| Proxy | `CMD` do `Dockerfile` | `--proxy-headers --forwarded-allow-ips "${FORWARDED_ALLOW_IPS:-*}"`: o Railway não publica os IPs do edge, e o container só recebe tráfego HTTP pelo edge (ou pela rede privada do projeto). Com `*` o uvicorn usa o **1º** valor do `X-Forwarded-For` como `scope.client` e o `X-Forwarded-Proto` como esquema (links `https` corretos). O `scope.client` **não** é usado para segurança: o rate limit, com `TRUST_PROXY_HEADERS=true`, lê o **último** valor do `X-Forwarded-For` direto do header |
+| Ignorados | `.dockerignore` | `.env*`, `.venv`, caches, `tests/`, `scripts/` (o `contract_test.py` não roda em produção), `*.md`, `.git`, `*.egg-info` |
+| Railway | `railway.json` | `builder: DOCKERFILE`, `preDeployCommand: ["alembic upgrade head"]`, `healthcheckPath: /health`, `restartPolicyType: ON_FAILURE` com 5 tentativas. **Achado na doc oficial (2026-11-28):** o *Config as Code* (`railway.json`) está **depreciado**, "serviços novos não podem aderir" e os arquivos deixam de ser lidos em **2027-01-01**; o substituto é o *Infrastructure as Code* (`.railway/railway.ts`, via CLI). Por isso o `railway.json` fica como referência e o README manda configurar os mesmos valores **no painel** (fonte confiável) |
+| Monorepo | README | Root Directory do serviço = `backend-fastapi` |
+| `DATABASE_URL` | `app/core/config.py`, `alembic/env.py` | Validador troca só o esquema `postgres://` ou `postgresql://` por `postgresql+asyncpg://`; `postgresql+asyncpg://` passa igual; outro esquema é recusado com mensagem que cita só o esquema. Função `normalize_database_url` reaproveitada no `env.py` (inclusive para `ALEMBIC_DATABASE_URL`). SSL: na rede privada (`*.railway.internal`) não precisa; o asyncpg já usa `sslmode=prefer` por padrão, então a URL pública (TCP proxy) também conecta sem ajuste |
+| IP do cliente | README, pendência D19 | A doc oficial do Railway só garante o `X-Real-IP` (e `X-Forwarded-Proto`/`Host`); o comportamento do `X-Forwarded-For` não está documentado (respostas da equipe no fórum divergem entre "sobrescreve" e "acrescenta no fim"). Nos dois casos o **último** valor é o IP que o edge viu, então o código atual serve. Recomendação registrada como **D19 (aguarda o Leandro)**: passar a ler `X-Real-IP` no Railway. Não alterado agora |
+
+**Riscos:** o `railway.json` pode ser ignorado por um serviço novo (mitigado: README manda configurar no painel); se o pre-deploy não for configurado, a app sobe contra um banco vazio e o `/health` passa mas as rotas dão 500; `--forwarded-allow-ips *` torna o `scope.client` controlável pelo cliente (mitigado: nada de segurança usa ele com `TRUST_PROXY_HEADERS=true`).
+
+**Progresso:**
+- [x] 1. `Dockerfile` (2 estágios, venv em `/opt/venv`, usuário `app` uid 10001, `CMD` shell com `exec`, `$PORT` e `FORWARDED_ALLOW_IPS` com padrão `*`)
+- [x] 2. `.dockerignore` (também ignora `Dockerfile`, `railway.json`, `.github/` e `build/`/`dist/`)
+- [x] 3. `railway.json` com os campos conferidos na doc oficial em 2026-11-28 (`$schema` `https://railway.com/railway.schema.json`, `preDeployCommand` em lista como no exemplo da doc, `healthcheckTimeout` 120 s). Depreciação do Config as Code registrada acima
+- [x] 4. `normalize_database_url` em `config.py` (validador do `database_url`; só o esquema muda, espaços nas pontas removidos, outro esquema recusado citando só o esquema e só quando ele tem forma de esquema) e usada no `alembic/env.py` também para `ALEMBIC_DATABASE_URL`. 12 testes novos em `test_config.py` (25 no arquivo): `postgres://`, `postgresql://`, já async, com espaços, query preservada, `postgres://` dentro da senha intacto, 4 URLs recusadas sem ecoar a senha, e o `alembic current` real com `postgresql://` pelos dois caminhos do `env.py`. Monorepo: a doc diz que o arquivo de config **não segue o Root Directory** (caminho absoluto `/backend-fastapi/railway.json`)
+- [x] 5. Build local (Docker 27.3.1): `docker build -t fitai-fastapi backend-fastapi` ok. Smoke com o Postgres do compose (`host.docker.internal:5434/fitai_fastapi`, URL lida do `.env` por script sem imprimir e **passada como `postgresql://`** para exercitar a normalização; `JWT_SECRET` aleatório gerado na hora; `APP_ENV=development`; `PORT=8000`): `alembic upgrade head` dentro do container rc 0 e `alembic current` = `0002 (head)`; servidor com o `CMD` padrão → `GET /health` **200** `{"status":"ok"}`; processo roda como `uid=10001(app)` e é o PID 1 (`exec` funcionou, `$PORT` expandido); `/app` só tem `alembic/` e `alembic.ini` (sem `.env`, `tests/`, `scripts/`); sem `pytest`/`ruff` na imagem (o `python-dotenv` está, mas é dependência de runtime do `pydantic-settings` e do `uvicorn[standard]`). Container parado e removido. Tamanho: **~90 MB comprimida** (`docker image inspect`), **393 MB** no `docker image ls` (disco, descomprimida); a camada do venv tem 162 MB
+- [x] 6. README "Deploy no Railway": aviso da depreciação do Config as Code, passo a passo (projeto, Postgres, serviço do GitHub com Root Directory `backend-fastapi` e Watch Paths `/backend-fastapi/**`, pre-deploy/healthcheck/restart **no painel**, domínio), tabela de variáveis, alerta do Kafka, SSL, IP do cliente e proxy, como conferir, Vercel em Preview
+- [x] 7. Checklist do deploy em "O que só você pode fazer → Deploy no Railway"
+
+**Decisão pendente (Leandro):**
+- **D19. IP do cliente no Railway.** (a) manter o último valor do `X-Forwarded-For` (hoje; correto nos dois comportamentos relatados do edge, mas o header não é contrato documentado); (b) **recomendado:** setting nova `CLIENT_IP_HEADER` (padrão `x-forwarded-for`, `x-real-ip` no Railway), lido só com `TRUST_PROXY_HEADERS=true`, com testes; o `X-Real-IP` é o que a doc do Railway garante. Mudança pequena em `app/core/rate_limit.py`, sem efeito no contrato HTTP.
 
 ## Pendências globais
 
 - ~~Registrar as decisões no Obsidian~~ — descartado: o `plano.md` é o registro oficial (decisão do Leandro, 2026-11-22)
 - [ ] **Rotacionar segredos expostos** no Spring e no compose: chave do SendGrid, `jwt.secret` e senha do Postgres. Fazer antes de publicar o repositório. Nenhum deles é copiado para o FastAPI.
-- [ ] Silenciar o aviso do alembic (`path_separator = os` no `alembic.ini`)
+- [x] Silenciar o aviso do alembic (`path_separator = os` no `alembic.ini`) (2026-11-27)
 - [ ] O agente `leandro-fit` ([.claude/agents/leandro-fit.md](../.claude/agents/leandro-fit.md)) só é carregado em uma sessão nova. Nesta sessão o mesmo prompt rodou num agente genérico.
 
 ## O que só você pode fazer (ações manuais)
@@ -35,6 +148,8 @@ O agente não commita, não mexe em contas externas e não roda o Spring. Estes 
 - [ ] **Rodar o contrato contra o Spring:** subir o Spring (porta 8081) e o FastAPI (porta 8000) e executar `scripts/contract_test.py` apontando para os dois. Revisar os `DIFF`. Os esperados são: 401 contra 403 sem token, `fields` no 400 de `days`, nomes de campos aninhados (`exercises.0.name` contra `exercises[0].name`) e o formato de data/hora.
 - [ ] **Testar o frontend contra o FastAPI:** trocar `NEXT_PUBLIC_API_URL` para `http://localhost:8000` e passar por login, criar treino, executar sessão, progresso, medidas e fotos. Rodar também o Playwright (`frontend/e2e`). Anotar qualquer tela que quebre.
 - [ ] **Testar o login do Google com um token real** (só foi testado com mock).
+- [ ] **Testar a geração com o worker real e a Groq** (passo 5): com `KAFKA_BOOTSTRAP_SERVERS=localhost:9092` no `.env` do FastAPI, subir o worker (`../worker`, com a chave da Groq no `worker/.env`) apontando para o mesmo Redpanda e gerar um treino pelo frontend ou pelo `/docs`. Só o worker simulado foi testado. Atenção: o Spring do compose usa o **mesmo grupo de consumo**; com os dois backends no mesmo broker, cada resultado vai para só um deles (e o outro não acha o job no próprio banco).
+- [ ] Os 2 pedidos de smoke deixados no tópico real do Redpanda local (desvio 18 do passo 5) serão processados se o worker for ligado; se não quiser gastar 2 chamadas da Groq, recrie o container `fitai-redpanda` antes.
 
 ### Antes de tornar o repositório público (passo 6)
 - [ ] **Rotacionar os segredos expostos** (nenhum foi copiado para o FastAPI, mas estão no Spring e no compose, e possivelmente no histórico do git):
@@ -42,8 +157,20 @@ O agente não commita, não mexe em contas externas e não roda o Spring. Estes 
   - **`jwt.secret`** do Spring;
   - senha do **Postgres** do compose.
 - [ ] Verificar o histórico do git por segredos já commitados (por exemplo com `gitleaks` ou `git log -p | grep`). Se houver, rotacionar mesmo depois de remover do código.
-- [ ] Decidir e criar o deploy do FastAPI no **Railway ou Fly.io** (variáveis de ambiente configuradas no painel, `TRUST_PROXY_HEADERS=true` atrás do proxy, `JWT_SECRET` novo e `CORS_ALLOWED_ORIGINS` com o domínio do frontend).
+- [x] Decidir o deploy do FastAPI: **Railway** com o Postgres do Railway (2026-11-28). Checklist na seção abaixo.
 - [ ] Reconectar o MCP do Obsidian **só se voltar a querer usá-lo** (hoje descartado).
+
+### Deploy no Railway (arquivos prontos; passo a passo no `README.md`, seção "Deploy no Railway")
+- [ ] Commitar `Dockerfile`, `.dockerignore`, `railway.json` e as mudanças de `config.py`/`alembic/env.py` e dar push (o Railway builda a partir do GitHub).
+- [ ] Rotacionar antes os segredos (A1 do Guardian): o `JWT_SECRET` do Railway é **novo** e a chave do SendGrid deve ser a nova.
+- [ ] Criar o projeto no Railway e adicionar o **PostgreSQL** (serviço `Postgres`).
+- [ ] Criar o serviço a partir do repositório com **Root Directory `backend-fastapi`** e Watch Paths `/backend-fastapi/**`.
+- [ ] No painel do serviço: **Pre-deploy Command** `alembic upgrade head`, **Healthcheck Path** `/health`, **Restart Policy** On Failure (5). Não preencher Start Command. (O `railway.json` tem os mesmos valores, mas o Config as Code está depreciado e pode não ser lido num serviço novo.)
+- [ ] Variáveis: `APP_ENV=production`, `DATABASE_URL=${{Postgres.DATABASE_URL}}`, `JWT_SECRET` (gerar com `python -c "import secrets; print(secrets.token_urlsafe(48))"`), `SENDGRID_API_KEY`, `SENDGRID_FROM`, `CORS_ALLOWED_ORIGINS` (lista JSON com o domínio do preview da Vercel), `FRONTEND_URL`, `GOOGLE_CLIENT_ID`, `TRUST_PROXY_HEADERS=true`. Kafka só com broker/grupo **separados** do Spring.
+- [ ] Gerar o domínio público e conferir: logs do pre-deploy com `Running upgrade -> 0001` e `-> 0002`, `GET /health` 200, `/docs` abrindo.
+- [ ] Vercel: `NEXT_PUBLIC_API_URL=https://<nome>.up.railway.app` **só no Preview** (branch fixa), redeploy do preview e teste das telas com um usuário novo.
+- [ ] Responder a **D19** (ler `X-Real-IP` no rate limit ou manter o `X-Forwarded-For`).
+- [ ] Até 2027-01-01: se quiser manter configuração versionada, migrar para o Infrastructure as Code do Railway (`railway config migrate`) ou deixar só no painel.
 
 ### Quando abrir a próxima sessão
 - [ ] Abrir uma **sessão nova do Claude Code** para o agente `leandro-fit` carregar de verdade, e testá-lo com uma tarefa pequena. Desde que ele foi criado, os passos rodaram num agente genérico com o mesmo prompt.
@@ -226,7 +353,7 @@ Workflow separado, só dispara com mudanças em `backend-fastapi/**`. O `.github
 4. Login com senha de mais de 72 bytes devolve 401 (não confere o hash), e não 400; o limite de 72 bytes com 400 vale em register e reset (D6).
 5. Google: sem `GOOGLE_CLIENT_ID` o login é recusado (o `google-auth` pularia a checagem de audience); sem `name` no token usa a parte local do e-mail (o Spring estouraria 500). Corrida na criação da conta Google devolve 400 "Dados inválidos.".
 6. `get_current_user` responde 401 com `{"error":"Não autenticado."}` (sem token) ou `"Token inválido ou expirado."`.
-7. Em dev (sem `SENDGRID_API_KEY`) o log traz o link de reset com o token cru, conforme D4.
+7. Em dev (sem `SENDGRID_API_KEY`) o log traz o link de reset com o token cru, conforme D4. **Revisado em 2026-11-28 (M2):** o token sai mascarado, inteiro só com `APP_ENV=development` explícito, e `production` exige a chave.
 8. Ainda não existe rota protegida real; `get_current_user` foi testado com uma rota temporária.
 
 ## Riscos
@@ -531,16 +658,16 @@ Sem migration nova: as tabelas já existem. Spring, frontend, worker e compose n
 
 ---
 
-# Passo 5: geração de treino por IA + Kafka 📝 (planejado para 2026-11-23)
+# Passo 5: geração de treino por IA + Kafka 🟡
 
-Status: **plano pronto, aguardando aprovação das decisões D14 a D18**. Base: leitura de `WorkoutGenerationController`, `WorkoutGenerationService`, `WorkoutGenerationEventPublisher`, `WorkoutGenerationResultListener`, `KafkaListenerConfig`, `AuditEventPublisher`, dos eventos e DTOs, e do worker Node (`worker/src/*`).
+Status: **implementado (2026-11-27)**. D14 a D18 aprovadas; sub-passos 1 a 10 feitos (374 testes + 1 `integration`, que passou contra o Redpanda). Pendente: worker real com a Groq e contrato contra o Spring. Base: leitura de `WorkoutGenerationController`, `WorkoutGenerationService`, `WorkoutGenerationEventPublisher`, `WorkoutGenerationResultListener`, `KafkaListenerConfig`, `AuditEventPublisher`, dos eventos e DTOs, e do worker Node (`worker/src/*`).
 
 ## Antes de começar (5 minutos)
 
-- [ ] `docker compose up -d postgres redpanda` e conferir que os dois sobem (o Redpanda roda em `--mode dev-container`, que cria tópicos automaticamente).
-- [ ] Rodar `pytest` uma vez e anotar o tempo. A suíte levou **8 minutos** no passo 4, contra ~50 s no passo 3. Se continuar lenta, investigar antes de somar mais testes.
-- [ ] Atualizar o [leandro-fit.md](../.claude/agents/leandro-fit.md): ainda diz "84 testes" e trata o passo 3 como pendente.
-- [ ] Decidir se apaga o `plano-passo-2.md`, que é redundante.
+- [x] `docker compose up -d postgres redpanda` e conferir que os dois sobem (o Redpanda roda em `--mode dev-container`, que cria tópicos automaticamente). Feito em 2026-11-27.
+- [x] Rodar `pytest` uma vez e anotar o tempo. A suíte levou **8 minutos** no passo 4, contra ~50 s no passo 3. Se continuar lenta, investigar antes de somar mais testes. (2026-11-27: 195 s → 73 s após trocar o TRUNCATE por DELETE na limpeza; ver "Progresso de hoje", A2.)
+- [x] Atualizar o [leandro-fit.md](../.claude/agents/leandro-fit.md): ainda diz "84 testes" e trata o passo 3 como pendente. (2026-11-27)
+- [ ] Decidir se apaga o `plano-passo-2.md`, que é redundante. (2026-11-27: sem decisão; mantido.)
 
 ## Resumo
 
@@ -618,16 +745,16 @@ Dependência nova: `aiokafka`. Sem migration: a tabela `workout_generation_jobs`
 
 ## Passos
 
-1. [ ] Config, `aiokafka` e `TooManyRequestsError` com `Retry-After` configurável (a cota usa 3600; o rate limit do auth continua com 60).
-2. [ ] Schemas: pedido com listas fechadas, DTO do job, eventos. Testes de validação (um valor inválido por campo, texto parcial como `"4 dias extras"` rejeitado).
-3. [ ] Repositório e `get_status`, com isolamento entre usuários.
-4. [ ] `enqueue` com um `RequestPublisher` falso: cota, job `PENDING`, falha de publicação gerando `FAILED` com 202.
-5. [ ] `handle_result` como função isolada, com testes de todos os ramos (DONE, FAILED, job inexistente, status desconhecido, JSON corrompido).
-6. [ ] Implementação real em `aiokafka` (producer com timeout de 5 s; consumer em tarefa de fundo, que nunca morre por exceção).
-7. [ ] `lifespan` no `main.py`: conecta Kafka só quando `KAFKA_BOOTSTRAP_SERVERS` está definido, e encerra de forma limpa.
-8. [ ] `KafkaAuditPublisher` (melhor esforço) ligado quando há Kafka.
-9. [ ] Teste de integração com o **Redpanda do compose** (marcado como `integration`, só roda com `KAFKA_BOOTSTRAP_SERVERS`): publicar um pedido, simular o worker publicando o resultado, e conferir o job virando `DONE`.
-10. [ ] `ruff`, `pytest`, `/docs`, README, este plano e o script de contrato.
+1. [x] Config, `aiokafka` e `TooManyRequestsError` com `Retry-After` configurável (a cota usa 3600; o rate limit do auth continua com 60). (2026-11-27)
+2. [x] Schemas: pedido com listas fechadas, DTO do job, eventos. Testes de validação (um valor inválido por campo, texto parcial como `"4 dias extras"` rejeitado). (2026-11-27)
+3. [x] Repositório e `get_status`, com isolamento entre usuários. (2026-11-27)
+4. [x] `enqueue` com um `RequestPublisher` falso: cota, job `PENDING`, falha de publicação gerando `FAILED` com 202. (2026-11-27)
+5. [x] `handle_result` como função isolada, com testes de todos os ramos (DONE, FAILED, job inexistente, status desconhecido, JSON corrompido). (2026-11-27)
+6. [x] Implementação real em `aiokafka` (producer com timeout de 5 s; consumer em tarefa de fundo, que nunca morre por exceção). (2026-11-27)
+7. [x] `lifespan` no `main.py`: conecta Kafka só quando `KAFKA_BOOTSTRAP_SERVERS` está definido, e encerra de forma limpa. (2026-11-27)
+8. [x] `KafkaAuditPublisher` (melhor esforço) ligado quando há Kafka. (2026-11-27)
+9. [x] (2026-11-27, passou contra o Redpanda) Teste de integração com o **Redpanda do compose** (marcado como `integration`, só roda com `KAFKA_BOOTSTRAP_SERVERS`): publicar um pedido, simular o worker publicando o resultado, e conferir o job virando `DONE`.
+10. [x] `ruff`, `pytest`, `/docs`, README, este plano e o script de contrato. (2026-11-27)
 
 ## Testes
 
@@ -636,7 +763,7 @@ Dependência nova: `aiokafka`. Sem migration: a tabela `workout_generation_jobs`
 - **Com Redpanda (opcional, marcado):** ida e volta real. O worker é **simulado** por um produtor de teste, porque não temos chave da Groq.
 - Nenhum teste chama a Groq, e nenhum precisa de Kafka por padrão.
 
-## Decisões pendentes
+## Decisões (D14 a D18 aprovadas em 2026-11-27, todas conforme a recomendação)
 
 | # | Pergunta | Recomendação |
 |---|---|---|
@@ -657,23 +784,55 @@ Dependência nova: `aiokafka`. Sem migration: a tabela `workout_generation_jobs`
 - **Suíte lenta:** ver "Antes de começar".
 - **Segredos:** credenciais SASL só no `.env`; nenhuma do Spring é copiada.
 
+## Descobertas e desvios em relação ao Spring (atualizado a cada sub-passo)
+
+Descobertas da releitura do código (2026-11-27), antes de codar:
+- O worker lê os tópicos de `WORKOUT_GEN_REQUESTED_TOPIC`/`WORKOUT_GEN_RESULT_TOPIC` (sem prefixo `KAFKA_`) e usa `KAFKA_SASL_USERNAME`/`KAFKA_SASL_PASSWORD`; o Spring usa `KAFKA_WORKOUT_GEN_*_TOPIC` e `KAFKA_SASL_JAAS_CONFIG`. O FastAPI segue os nomes de tópico do Spring e o par usuário/senha do worker (mais simples que um JAAS). Os valores padrão dos tópicos são iguais nos três.
+- O `GlobalExceptionHandler` do Spring manda `Retry-After: 3600` para **qualquer** `TooManyRequestsException`; o 60 do auth vem do filtro. No FastAPI o valor vai na própria exceção.
+- O `JobStatus.valueOf` do Spring aceita os 4 nomes, então um resultado com `status: "PROCESSING"` ou `"PENDING"` é aplicado (só troca o status). Reproduzido.
+- O worker devolve os treinos via `expandWorkouts` (espalha os campos do treino que a Groq mandou e monta `sets` com `reps`, `weight`, `done:false`, `prev:0`).
+
+Desvios:
+1. **Mensagem de campo ausente ou em branco** no pedido: `"não pode estar em branco"` (a mesma do NotBlank do passo 3). O Spring usa a mensagem padrão do Hibernate Validator (depende do locale) e, para string vazia, a escolha entre a do NotBlank e a do Pattern não é determinística. Valor fora da lista usa a mensagem exata do Spring.
+2. **Campos extras no resultado do worker são ignorados.** O `ObjectMapper` cru do listener do Spring falha com propriedade desconhecida (`FAIL_ON_UNKNOWN_PROPERTIES`) e descartaria o resultado inteiro se a Groq mandasse um campo a mais no treino (o worker repassa os campos do treino com `...w`). O FastAPI ignora o extra e grava só os campos do `WorkoutRequest`.
+3. Coerção numérica: um `reps` com casa decimal (ex.: 10.5) é recusado pelo Pydantic e o resultado é descartado como malformado; o Jackson truncaria para 10. Improvável (o worker usa o número da Groq).
+4. `request_params` e `result_json` são gravados em JSON compacto com acentos em UTF-8, como o Jackson.
+5. **D16 aplicado:** commit do job PENDING antes de publicar; a marcação FAILED é uma 2ª transação. Se essa 2ª transação falhar (banco caiu entre as duas), o job fica PENDING e a resposta é 500; no Spring a transação única seria desfeita inteira (também 500, sem job).
+6. `created_at`/`updated_at` e o `requestedAt` do evento vêm do relógio injetável em UTC (D7/D11); o Spring usa `LocalDateTime.now()` (fuso do servidor) para a cota e `Instant.now()` para o evento.
+7. Exceção lançada pelo publisher também vira FAILED com 202 (o contrato do `RequestPublisher` é devolver False, mas a rota nunca responde 500 por isso).
+8. A cota continua não atômica (contar e inserir em passos separados), como no Spring: requisições simultâneas podem passar de 10. Registrado nos riscos; não tratado.
+9. **D17 aplicado:** `userEmail` do resultado diferente do dono (comparação exata, como o `equals` do Java; `null` também conta como diferente) → descartado e logado. O Spring aplicaria.
+10. Tombstone (valor `null` no Kafka) e `jobId` ausente são descartados com log; no Spring o `findById(null)` lançaria e o listener só logaria (mesmo efeito).
+11. O log de payload malformado é truncado em 500 caracteres (o Spring loga o payload inteiro).
+12. ~~Até o bloco D, a rota usa sempre o `UnavailableRequestPublisher`~~ (resolvido no D7: a rota pega o publisher do `app.state`, preenchido pelo `lifespan`).
+13. **Broker fora do ar na subida:** o producer conecta em segundo plano com backoff; até conectar, o `POST` devolve 202 `FAILED` e a auditoria só loga `warning`. A app nunca deixa de subir por causa do Kafka (o `KafkaTemplate` do Spring também conecta de forma preguiçosa; equivalente na prática).
+14. **Consumer:** `enable_auto_commit=True` do aiokafka (commit periódico do offset), entrega "pelo menos uma vez"; o Spring usa o modo de ack padrão do container (commit por lote). Reprocessar um resultado é inofensivo (reaplica o mesmo estado). Uma exceção no loop recria o consumer com backoff de 1 s a 30 s; o `@KafkaListener` do Spring tem o próprio retry do container.
+15. **Auditoria:** o `occurredAt` passa a sair como `2026-11-27T12:00:00.123456Z` (antes o log usava `+00:00`). O formato exato que o Jackson do Spring escreve para `Instant` (ISO com `Z`, 3/6/9 casas) não foi verificado contra um evento real do Spring. `details` vai como veio (o Spring também manda o mapa como recebido).
+16. `acks="all"` no producer (o padrão do cliente Java ≥ 3.0 também é `all`).
+17. **OpenAPI sem 422** (bloco E): o `/docs` do FastAPI listava um 422 automático em todas as rotas, mas a API responde 400 (handler global). O `main.py` tira o 422 do schema gerado. Só documentação; nenhum comportamento muda.
+18. No smoke do bloco E, 2 pedidos de geração foram publicados no tópico **real** `fitai.workout-generation-requested` do Redpanda local (usuário `smoke-…@example.com` no banco `fitai_fastapi`). Se o worker for ligado com a chave da Groq nesse broker, ele vai processá-los (2 chamadas). O Redpanda do compose não tem volume, então recriar o container limpa o tópico.
+
 ## Critérios de pronto
 
-- [ ] As 2 rotas respondem como o contrato (202, 404, 429 com `Retry-After: 3600`)
-- [ ] Os JSONs dos dois tópicos são idênticos aos do Spring (teste de chaves)
-- [ ] `handle_result` coberto em todos os ramos e sem lançar exceção
-- [ ] Aplicação sobe e testes passam **sem** Kafka; ida e volta confirmada **com** o Redpanda
-- [ ] Auditoria publica de verdade quando há Kafka e nunca quebra o fluxo
-- [ ] `pytest` verde e `ruff` limpo
-- [ ] Nenhum segredo no código
-- [ ] Spring, frontend, worker e compose intocados
-- [ ] Documentado o que não foi verificado: Groq real e contrato contra o Spring
+- [x] As 2 rotas respondem como o contrato (202, 404, 429 com `Retry-After: 3600`) (verificado por testes; contra o Spring real, não)
+- [x] Os JSONs dos dois tópicos são idênticos aos do Spring (teste de chaves + ida e volta real com o Redpanda, D9)
+- [x] `handle_result` coberto em todos os ramos e sem lançar exceção
+- [x] Aplicação sobe e testes passam **sem** Kafka; ida e volta confirmada **com** o Redpanda (worker simulado)
+- [x] Auditoria publica de verdade quando há Kafka (conferido no tópico pelo teste `integration`) e nunca quebra o fluxo
+- [x] `pytest` verde e `ruff` limpo
+- [x] Nenhum segredo no código (SASL só por variável; `.env.example` com `CHANGE_ME`)
+- [x] Spring, frontend, worker e compose intocados
+- [x] Documentado o que não foi verificado: worker real + Groq e contrato contra o Spring (README e este plano)
 
 ---
 
 # Passo 6 (resumo)
 
 - **Passo 6:** rotação de segredos, README comparativo Spring × FastAPI e `ARCHITECTURE-FASTAPI.md`.
+- [x] `README-COMPARATIVO.md` (2026-11-27)
+- [x] `ARCHITECTURE-FASTAPI.md` (2026-11-27)
+- [ ] Rotação de segredos (SendGrid, `jwt.secret`, senha do Postgres) e varredura do histórico do git: **ação do Leandro** (ver "O que só você pode fazer")
+- [ ] Depois de rodar o contrato contra o Spring e a CI no GitHub, atualizar a seção "O que não foi verificado" do comparativo com os resultados reais
 
 ---
 
@@ -698,3 +857,37 @@ Dependência nova: `aiokafka`. Sem migration: a tabela `workout_generation_jobs`
 | 2026-11-22 | Conferido o D12: o `round1` do passo 3 já era half-up (Java); movido para `app/core/numbers.py` e reutilizado, com teste parametrizado |
 | 2026-11-22 | `scripts/contract_test.py` estendido com cenários do passo 4 (smoke só contra o FastAPI; não executado contra o Spring); `plano-passo-4.md` ficou redundante e não foi apagado |
 | 2026-11-22 | Plano do passo 5 escrito (geração de treino + Kafka) para execução em 2026-11-23; aguardando D14 a D18 |
+| 2026-11-27 | Leandro aprovou o plano de hoje e D14 a D18 com as recomendadas; `plano-passo-2.md` mantido |
+| 2026-11-27 | A1: Docker Desktop iniciado, `postgres` e `redpanda` no ar (Redpanda healthy; host 9092 → container 19092) |
+| 2026-11-27 | A2: suíte lenta diagnosticada (TRUNCATE CASCADE por teste no `conftest.py`); trocado por DELETE + `setval`, com teste-guarda de cascata: 195 s → 73 s (259 testes) |
+| 2026-11-27 | A3: `path_separator = os` no `alembic.ini`; `alembic upgrade head` sem aviso |
+| 2026-11-27 | A4/A5: `leandro-fit.md` com estado atual (passos 1–4, 259 testes, passo 5 em andamento) e regra de atualizar a cada sub-passo; `plano-passo-2.md` mantido. Bloco A concluído |
+| 2026-11-27 | C1: config Kafka opcional, `aiokafka` 0.15.0 instalado (wheel no Windows), `Retry-After` configurável na `TooManyRequestsError` |
+| 2026-11-27 | C2: schemas de geração (listas fechadas, DTO, eventos), 40 testes; desvios 1–4 do passo 5 registrados (mensagem de branco, extras ignorados, coerção, JSON compacto) |
+| 2026-11-27 | C3: repositório de jobs, `RequestPublisher` + publisher indisponível, `get_status` e `GET /workout-generation-jobs/{id}` com isolamento; 12 testes |
+| 2026-11-27 | C4: `enqueue` e `POST /workout-generation-jobs` (202, cota 10/h com 429 + `Retry-After: 3600`, D16, D18); 13 testes; desvios 5–8 registrados |
+| 2026-11-27 | C5: `handle_result` isolado e à prova de exceção (todos os ramos, D17); 25 testes. Bloco C concluído: 350 testes em 102 s, ruff limpo. Parada para revisão antes do bloco D |
+| 2026-11-27 | Bloco C verificado pelo orquestrador (350 testes, ruff limpo). Leandro mandou fazer D, E e F; o agente foi interrompido com o fim da sessão **antes de alterar qualquer arquivo** (nenhum arquivo modificado depois do bloco C). D, E e F continuam pendentes |
+| 2026-11-28 | Blocos D, E e F concluídos pelo agente e verificados pelo orquestrador: 374 testes passando + 1 pulado (75 s), teste de integração com o Redpanda passando (4,6 s), ruff limpo, nenhum segredo real |
+| 2026-11-28 | Auditoria do Guardian: repositório já é público; 1 alto (JWT no histórico), 9 médios, 10 baixos. Registrada na seção "Auditoria do Guardian" |
+| 2026-11-27 | D6–D8: `app/messaging/kafka.py` (fábrica, `ResultConsumer` que nunca morre, `KafkaRuntime`), `KafkaRequestPublisher` (5 s, chave = jobId), `lifespan` no `main.py` (Kafka só com bootstrap), `KafkaAuditPublisher` melhor esforço; 21 testes unitários sem broker; desvios 13–16 registrados |
+| 2026-11-27 | D9: teste `integration` com o Redpanda do compose (`localhost:9092`, tópicos isolados, worker simulado): POST → pedido no tópico → resultado DONE → GET DONE, mais auditoria real. Passou 3 vezes. Suíte 371 + 1 pulado em 50 s (372 em 49 s com Kafka). Bloco D concluído |
+| 2026-11-27 | E: ruff limpo, 374 + 1 pulado em 50 s (375 com Kafka); `/docs` conferido e 422 removido do OpenAPI; README (Kafka/Redpanda, variáveis, teste `integration`), `.env.example`, 12 cenários de geração no `contract_test.py` (smoke só contra o FastAPI). **Passo 5 implementado** |
+| 2026-11-27 | F: `README-COMPARATIVO.md` e `ARCHITECTURE-FASTAPI.md` escritos com números e fatos conferidos no código. Passo 6: falta só a rotação de segredos (Leandro). Fim dos blocos D, E e F: ruff limpo, 374 + 1 pulado em ~50 s |
+| 2026-11-28 | Verificação final dos blocos D–F: ruff limpo (81 arquivos), `pytest` 374 passados + 1 pulado, mas em **131 s** (as rodadas do bloco E deram 50 s; mesma variação do Docker Desktop vista no A2, sem mudança de código entre elas) |
+| 2026-11-28 | Leandro aprovou corrigir M1, M2, M3, M9 e as 4 correções de texto; plano registrado na seção "Correções de segurança (2026-11-28)" |
+| 2026-11-28 | M1: `JWT_SECRET` começando com `CHANGE` é recusado e o mínimo passa a ser 32 bytes; 12 testes em `test_config.py`; workflow e `.env` local continuam válidos |
+| 2026-11-28 | M2: `APP_ENV` (padrão `development`); produção não sobe sem `SENDGRID_API_KEY`; sem SendGrid o token sai mascarado no log, inteiro só com `APP_ENV=development` explícito; 10 testes |
+| 2026-11-28 | M3: migration `0002` (`users.token_version`), claim `ver` no JWT conferido no `get_current_user`, reset incrementa a versão, `POST /auth/logout` (204, rota nova); 13 testes novos; validade de 24 h mantida |
+| 2026-11-28 | M9: tetos de 50 exercícios, 20 séries por exercício, 20 tags e 2000 caracteres em `notes` (400 com `fields`); 10 testes; desvio registrado (o Spring não limita) |
+| 2026-11-28 | Textos: as 4 correções do Guardian em `ARCHITECTURE-FASTAPI.md` e `README-COMPARATIVO.md`, mais logout, `APP_ENV` e limites nesses docs, no `README.md` e no `.env.example` |
+| 2026-11-28 | Ajuste extra: `hide_input_in_errors=True` nas settings (o erro de boot não repete o valor recusado, como um segredo curto). O agente travou na verificação final; o orquestrador verificou: ruff limpo (85 arquivos), 414 passados + 1 pulado (187 s), integração Kafka passando, `alembic downgrade -1` / `upgrade head` ok (head `0002`) |
+| 2026-11-28 | Deploy escolhido: **Railway** (com Postgres do Railway). Preparação dos arquivos de deploy entregue ao leandro-fit |
+| 2026-11-28 | Plano do deploy registrado ("Deploy no Railway (2026-11-28)"). Achado na doc oficial: `railway.json` (Config as Code) depreciado, serviços novos não aderem, leitura termina em 2027-01-01; arquivo de config não segue o Root Directory |
+| 2026-11-28 | `Dockerfile` (2 estágios, uid 10001, `$PORT`, `--proxy-headers`), `.dockerignore` e `railway.json` criados |
+| 2026-11-28 | `normalize_database_url` (`postgres://`/`postgresql://` → `postgresql+asyncpg://`) no `config.py` e no `alembic/env.py`; 12 testes novos (inclui `alembic current` real com `postgresql://`) |
+| 2026-11-28 | Build local e smoke no container: migration ok (head `0002`), `/health` 200, roda como `app` (uid 10001) no PID 1; imagem ~90 MB comprimida (393 MB em disco) |
+| 2026-11-28 | README "Deploy no Railway" e checklist do Leandro; D19 (ler `X-Real-IP`) registrada como pendente |
+| 2026-11-28 | Orquestrador verificou: ruff limpo (85 arquivos), 426 passados + 1 pulado (135 s), nenhum segredo nos arquivos pendentes. D19 decidida (Leandro delegou as decisões): **não implementar agora**, porque o último valor do `X-Forwarded-For` já é correto nos dois comportamentos do proxy; revisar depois do primeiro deploy real. B8 do Guardian: `permissions: contents: read` no `backend-fastapi.yml`. CI ainda não rodou: o workflow só dispara em push na `main` ou em PR para a `main` |
+| 2026-11-28 | Leandro abriu o **PR #15** (`feat/fastapi-backend` → `main`) com o commit `eab3e73` (passos 1–4). **CI verde no GitHub** pela primeira vez: `test` (FastAPI, 52 s), `backend` e `frontend` (ci.yml) e Vercel. O passo 5, as correções de segurança e o deploy ainda não foram commitados |
+| 2026-11-28 | Verificação do deploy: ruff limpo (85 arquivos), `pytest` **426 passados + 1 pulado** (89 s). A 1ª rodada (280 s, logo após o build da imagem) teve 1 `TimeoutError` no setup de `test_session_validation` (conexão com o Postgres do Docker); o arquivo passou sozinho (17) e a suíte inteira passou na 2ª rodada. Deploy real no Railway não feito (ação do Leandro) |

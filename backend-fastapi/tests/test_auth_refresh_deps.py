@@ -26,7 +26,7 @@ async def test_refresh_ok_rotates_both_tokens(client):
     assert r.status_code == 200
     new = r.json()
     assert new["refreshToken"] != first["refreshToken"]
-    assert security.decode_access_token(new["token"]) == REG["email"]
+    assert security.decode_access_token(new["token"]).email == REG["email"]
     assert (await db_user()).refresh_token == security.hash_token(new["refreshToken"])
 
     # O refresh antigo não vale mais.
@@ -102,7 +102,7 @@ async def test_current_user_non_bearer_scheme_is_401(client, protected):
 
 async def test_current_user_expired_token_is_401(client, protected):
     await client.post("/auth/register", json=REG)
-    old = security.create_access_token(REG["email"], now=datetime.now(UTC) - timedelta(days=2))
+    old = security.create_access_token(REG["email"], 0, now=datetime.now(UTC) - timedelta(days=2))
     r = await client.get("/_test/whoami", headers=bearer(old))
     assert r.status_code == 401
 

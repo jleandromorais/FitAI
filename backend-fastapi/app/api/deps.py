@@ -17,14 +17,18 @@ async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Bearer JWT -> User. Qualquer falha (sem token, inválido, expirado, usuário apagado) é 401."""
+    """Bearer JWT -> User. Qualquer falha é 401.
+
+    Falhas: sem token, inválido, expirado, sem `ver`, usuário apagado ou `ver` diferente de
+    `users.token_version` (token anterior a um reset de senha ou logout, M3).
+    """
     if credentials is None:
         raise UnauthorizedError("Não autenticado.")
-    email = security.decode_access_token(credentials.credentials)
-    if email is None:
+    claims = security.decode_access_token(credentials.credentials)
+    if claims is None:
         raise UnauthorizedError("Token inválido ou expirado.")
-    user = await UserRepository(db).get_by_email(email)
-    if user is None:
+    user = await UserRepository(db).get_by_email(claims.email)
+    if user is None or user.token_version != claims.version:
         raise UnauthorizedError("Token inválido ou expirado.")
     return user
 

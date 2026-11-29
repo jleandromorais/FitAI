@@ -13,6 +13,10 @@ on:
       - "backend-fastapi/**"
       - ".github/workflows/backend-fastapi.yml"
 
+# Menor privilégio (achado B8 do Guardian): o job só lê o código.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest

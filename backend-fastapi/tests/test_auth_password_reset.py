@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select, update
 
 from app.core import security
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.database import SessionLocal
 from app.main import app
 from app.models.user import User
@@ -190,10 +190,58 @@ async def test_email_service_swallows_errors(sendgrid):
     await EmailService().send_password_reset("a@example.com", "T")  # não levanta
 
 
-async def test_email_service_dev_mode_logs_link_without_http(monkeypatch, caplog):
+RAW_TOKEN = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+
+
+def _settings_with(**overrides) -> Settings:
+    base = {
+        "database_url": "postgresql+asyncpg://u:p@localhost/db",
+        "jwt_secret": "x" * 40,
+        "frontend_url": "http://frontend.test",
+        "sendgrid_api_key": "",
+    }
+    return Settings(_env_file=None, **(base | overrides))
+
+
+async def test_email_service_without_sendgrid_masks_token_and_skips_http(monkeypatch, caplog):
+    # A suíte roda com APP_ENV=test (conftest): o token não pode aparecer inteiro (M2).
+    assert get_settings().app_env == "test"
     called = []
     monkeypatch.setattr(email_module.httpx, "AsyncClient", lambda *a, **k: called.append(1))
     with caplog.at_level("WARNING", logger="app.services.email"):
-        await EmailService().send_password_reset("a@example.com", "DEVTOK")
+        await EmailService().send_password_reset("a@example.com", RAW_TOKEN)
     assert called == []
-    assert "http://frontend.test/reset-senha?token=DEVTOK" in caplog.text
+    assert "http://frontend.test/reset-senha?token=AbCdEf..." in caplog.text
+    assert RAW_TOKEN not in caplog.text
+    assert RAW_TOKEN[6:] not in caplog.text
+
+
+async def test_email_service_implicit_development_still_masks(monkeypatch, caplog):
+    # APP_ENV ausente: o padrão é development, mas o link inteiro exige o valor explícito.
+    monkeypatch.delenv("APP_ENV", raising=False)
+    implicit = _settings_with()
+    assert implicit.app_env == "development"
+    monkeypatch.setattr(email_module, "get_settings", lambda: implicit)
+    with caplog.at_level("WARNING", logger="app.services.email"):
+        await EmailService().send_password_reset("a@example.com", RAW_TOKEN)
+    assert RAW_TOKEN not in caplog.text
+    assert "token=AbCdEf..." in caplog.text
+
+
+async def test_email_service_explicit_development_logs_full_link(monkeypatch, caplog):
+    explicit = _settings_with(app_env="development")
+    monkeypatch.setattr(email_module, "get_settings", lambda: explicit)
+    with caplog.at_level("WARNING", logger="app.services.email"):
+        await EmailService().send_password_reset("a@example.com", RAW_TOKEN)
+    assert f"http://frontend.test/reset-senha?token={RAW_TOKEN}" in caplog.text
+
+
+async def test_email_service_with_sendgrid_never_logs_token(sendgrid, caplog):
+    with caplog.at_level("DEBUG", logger="app.services.email"):
+        await EmailService().send_password_reset("a@example.com", RAW_TOKEN)
+    assert RAW_TOKEN not in caplog.text
+
+
+def test_mask_token():
+    assert email_module.mask_token("123456789") == "123456..."
+    assert email_module.mask_token("abc") == "abc..."

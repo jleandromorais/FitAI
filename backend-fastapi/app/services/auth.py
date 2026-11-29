@@ -27,6 +27,12 @@ from app.services.google import GoogleTokenVerifier
 log = logging.getLogger(__name__)
 
 
+def _bump_token_version(user: User) -> None:
+    """Incremento atômico no UPDATE (`token_version = token_version + 1`), sem corrida entre
+    duas requisições. O atributo fica expirado depois do flush; não é lido de novo aqui."""
+    user.token_version = User.token_version + 1  # type: ignore[assignment]
+
+
 class AuthService:
     def __init__(
         self,
@@ -171,12 +177,26 @@ class AuthService:
         # comprometida, o refresh token antigo não pode continuar válido.
         user.refresh_token = None
         user.refresh_token_expiry = None
+        # E também os access tokens já emitidos (M3; o Spring só invalida o refresh).
+        _bump_token_version(user)
         await self.db.commit()
         log.info("Senha redefinida com sucesso: email=%s", user.email)
 
+    async def logout(self, user: User) -> None:
+        """Encerra todas as sessões do usuário: access tokens (via `ver`) e o refresh token.
+
+        Rota nova em relação ao Spring (M3). Como há um único refresh por usuário, o logout
+        vale para todos os dispositivos.
+        """
+        user.refresh_token = None
+        user.refresh_token_expiry = None
+        _bump_token_version(user)
+        await self.db.commit()
+        log.info("Logout: email=%s", user.email)
+
     async def _build_auth_response(self, user: User) -> AuthResponse:
         """Emite access + refresh. Só o hash do refresh vai para o banco."""
-        access = security.create_access_token(user.email)
+        access = security.create_access_token(user.email, user.token_version)
         refresh = security.generate_opaque_token()
         user.refresh_token = security.hash_token(refresh)
         user.refresh_token_expiry = security.refresh_token_expiry()

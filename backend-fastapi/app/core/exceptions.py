@@ -21,11 +21,19 @@ class UnauthorizedError(AppError):
 
 
 class TooManyRequestsError(AppError):
-    status_code = 429
-    retry_after = 60
+    """429 com `Retry-After` em segundos.
 
-    def __init__(self, message: str = "Muitas tentativas. Aguarde 1 minuto."):
+    O padrão (60 s) é o do rate limit de `/auth/*`; a cota de geração de treino usa 3600, como
+    o `GlobalExceptionHandler` do Spring.
+    """
+
+    status_code = 429
+
+    def __init__(
+        self, message: str = "Muitas tentativas. Aguarde 1 minuto.", *, retry_after: int = 60
+    ):
         super().__init__(message)
+        self.retry_after = retry_after
 
 
 class NotFoundError(AppError):

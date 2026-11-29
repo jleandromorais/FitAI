@@ -1,4 +1,4 @@
-"""Teste de contrato (/auth, /workouts, medidas, fotos, metas): mesmos cenários nos dois backends.
+"""Teste de contrato (/auth, /workouts, corpo, geração por IA): mesmos cenários nos dois backends.
 
 Manda os mesmos cenários ao Spring e ao FastAPI e compara.
 
@@ -19,6 +19,11 @@ Esses cenários podem aparecer como DIFF e são esperados. Google só é testado
 Passo 4 (progress, medidas, fotos e metas): as datas são relativas a hoje, então os dois backends
 devem rodar no mesmo dia. O Spring usa a hora/fuso do servidor e o FastAPI usa UTC (D11): perto da
 meia-noite o `currentStreak` pode divergir. `createdAt` da meta é mascarado.
+
+Passo 5 (geração por IA): um único POST válido por backend (cada um vira uma chamada à Groq se o
+worker real estiver no ar). O status do job depende do Kafka/worker de cada lado, então esses
+dois cenários comparam só o formato (chaves e status válido). Validação, 404 e 400 de id são
+comparados por inteiro; "geração sem token" é DIFF esperado (401 x 403).
 """
 
 import argparse
@@ -163,8 +168,12 @@ def run_scenarios(b: Backend, run_id: str, with_rate_limit: bool) -> dict[str, t
     )
     record("google token inválido", b.post("/auth/google", json={"idToken": "lixo"}))
 
+    def record_raw(name: str, status: int, body: object):
+        out[name] = (status, body, {})
+
     run_workout_scenarios(b, access_token, record)
     run_body_scenarios(b, access_token, record)
+    run_generation_scenarios(b, access_token, record, record_raw)
 
     if with_rate_limit:
         print(f"  ... {b.name}: aguardando a janela e estourando o rate limit")
@@ -413,6 +422,71 @@ def run_body_scenarios(b: Backend, token: str, record) -> None:
     )
     record("foto apagar", call("DELETE", f"/body-photos/{pid}", token=token))
     record("foto apagar de novo", call("DELETE", f"/body-photos/{pid}", token=token))
+
+
+GENERATION_REQUEST = {
+    "level": "Intermediário",
+    "goal": "Hipertrofia",
+    "days": "4 dias",
+    "equipment": "Academia completa",
+    "duration": "60 min",
+}
+_JOB_STATUSES = {"PENDING", "PROCESSING", "DONE", "FAILED"}
+
+
+def _job_shape(resp: httpx.Response) -> tuple[int, object]:
+    """O status do job depende do ambiente (sem Kafka: FAILED na hora; com Kafka e worker:
+    PENDING e depois DONE/FAILED), então compara só o formato: chaves e status válido."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return resp.status_code, "<não-JSON>"
+    if not isinstance(body, dict) or "status" not in body:
+        return normalize(resp)
+    return resp.status_code, {
+        "keys": sorted(body),
+        "status": "<status válido>" if body["status"] in _JOB_STATUSES else body["status"],
+    }
+
+
+def run_generation_scenarios(b: Backend, token: str, record, record_raw) -> None:
+    """Geração de treino por IA (passo 5). Só **um** POST válido por backend: com o worker real
+    no ar, cada POST vira uma chamada paga à Groq e conta na cota de 10/hora do usuário.
+
+    O cenário de cota (429 com `Retry-After: 3600`) não está aqui por isso; ele é coberto pelos
+    testes do FastAPI. "geração sem token" deve aparecer como DIFF esperado (401 x 403, D1).
+    Para comparar o status de verdade, suba os dois backends com o mesmo Kafka e o mesmo worker.
+    """
+    call = b.call
+    r = call("POST", "/workout-generation-jobs", json=GENERATION_REQUEST, token=token)
+    record_raw("geração POST válido (202)", *_job_shape(r))
+    job_id = r.json().get("id") if r.status_code == 202 else None
+    if job_id is not None:
+        r = call("GET", f"/workout-generation-jobs/{job_id}", token=token)
+        record_raw("geração GET do próprio job", *_job_shape(r))
+    record(
+        "geração GET job inexistente",
+        call("GET", "/workout-generation-jobs/999999999", token=token),
+    )
+    record("geração GET id não numérico", call("GET", "/workout-generation-jobs/abc", token=token))
+    for field_name, bad in [
+        ("level", "Expert"),
+        ("goal", "Ficar monstro"),
+        ("days", "4 dias extras"),
+        ("equipment", "Elástico"),
+        ("duration", "120 min"),
+    ]:
+        record(
+            f"geração {field_name} fora da lista",
+            call(
+                "POST",
+                "/workout-generation-jobs",
+                json={**GENERATION_REQUEST, field_name: bad},
+                token=token,
+            ),
+        )
+    record("geração sem campos", call("POST", "/workout-generation-jobs", json={}, token=token))
+    record("geração sem token", call("POST", "/workout-generation-jobs", json=GENERATION_REQUEST))
 
 
 def main() -> int:

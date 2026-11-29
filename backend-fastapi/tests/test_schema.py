@@ -43,9 +43,26 @@ async def test_users_columns():
     assert set(cols) == {
         "id", "name", "email", "password", "google_id",
         "refresh_token", "refresh_token_expiry", "reset_token", "reset_token_expiry",
+        "token_version",  # só no FastAPI (migration 0002, M3)
     }  # fmt: skip
     assert cols["email"]["nullable"] is False
     assert cols["password"]["nullable"] is True
+    assert cols["token_version"]["nullable"] is False
+
+
+async def test_token_version_defaults_to_zero_on_raw_insert():
+    # Linhas inseridas sem o ORM (ou existentes antes da 0002) ficam com 0.
+    async with engine.begin() as conn:
+        version = (
+            await conn.execute(
+                text(
+                    "INSERT INTO users (name, email) VALUES ('t', 'tv@test.dev') "
+                    "RETURNING token_version"
+                )
+            )
+        ).scalar_one()
+        await conn.execute(text("DELETE FROM users WHERE email = 'tv@test.dev'"))
+    assert version == 0
 
 
 async def test_indexes_exist():
@@ -94,3 +111,19 @@ async def test_defaults_applied_on_insert():
         await conn.execute(text("DELETE FROM users WHERE id = :u"), {"u": uid})
 
     assert status == "PENDING"
+
+
+async def test_every_table_hangs_off_users_with_cascade():
+    """A limpeza do conftest usa DELETE FROM users; toda tabela precisa cascatear a partir dela."""
+    async with engine.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "SELECT c.conrelid::regclass::text, c.confdeltype::text "
+                "FROM pg_constraint c WHERE c.contype = 'f'"
+            )
+        )
+        fks = {(table, deltype) for table, deltype in rows}
+    assert fks, "esperava FKs no schema"
+    assert all(deltype == "c" for _, deltype in fks)
+    referencing = {table for table, _ in fks}
+    assert EXPECTED_TABLES - {"users"} == referencing

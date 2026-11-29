@@ -8,7 +8,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import app.models  # noqa: F401  (registra os models no metadata)
-from app.core.config import get_settings
+from app.core.config import get_settings, normalize_database_url
 from app.models.base import Base
 
 config = context.config
@@ -17,8 +17,11 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
-# ALEMBIC_DATABASE_URL permite apontar para o banco de testes sem mexer no .env.
-DATABASE_URL = os.environ.get("ALEMBIC_DATABASE_URL") or get_settings().database_url
+# ALEMBIC_DATABASE_URL permite apontar para o banco de testes sem mexer no .env. Os dois
+# caminhos passam pela mesma normalização (postgres:// e postgresql:// do Railway viram
+# postgresql+asyncpg://); o get_settings() já normaliza no validador.
+_override = os.environ.get("ALEMBIC_DATABASE_URL")
+DATABASE_URL = normalize_database_url(_override) if _override else get_settings().database_url
 
 
 def run_migrations_offline() -> None:

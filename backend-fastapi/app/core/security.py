@@ -8,6 +8,7 @@ import hashlib
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import NamedTuple
 
 import bcrypt
 import jwt
@@ -44,30 +45,45 @@ def dummy_password_hash() -> str:
     return _dummy_hash
 
 
-def create_access_token(email: str, *, now: datetime | None = None) -> str:
+class AccessClaims(NamedTuple):
+    email: str
+    version: int
+
+
+def create_access_token(email: str, version: int, *, now: datetime | None = None) -> str:
+    """`ver` = `users.token_version` no momento da emissão (M3; o Spring não tem esse claim)."""
     settings = get_settings()
     issued = now or datetime.now(UTC)
     payload = {
         "sub": email,
+        "ver": version,
         "iat": issued,
         "exp": issued + timedelta(milliseconds=settings.jwt_expiration),
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 
-def decode_access_token(token: str) -> str | None:
-    """Devolve o e-mail (sub) se assinatura e expiração forem válidas; senão None."""
+def decode_access_token(token: str) -> AccessClaims | None:
+    """Devolve e-mail (`sub`) e versão (`ver`) se assinatura e expiração forem válidas.
+
+    Token sem `ver` (inclusive os emitidos antes do M3) ou com `ver` que não seja inteiro é
+    recusado (None).
+    """
     try:
         payload = jwt.decode(
             token,
             get_settings().jwt_secret,
             algorithms=["HS256"],
-            options={"require": ["exp", "sub"]},
+            options={"require": ["exp", "sub", "ver"]},
         )
     except jwt.PyJWTError:
         return None
-    sub = payload.get("sub")
-    return sub if isinstance(sub, str) and sub else None
+    sub, ver = payload.get("sub"), payload.get("ver")
+    if not isinstance(sub, str) or not sub:
+        return None
+    if not isinstance(ver, int) or isinstance(ver, bool):
+        return None
+    return AccessClaims(sub, ver)
 
 
 def generate_opaque_token() -> str:

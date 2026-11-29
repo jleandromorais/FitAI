@@ -28,6 +28,10 @@ async def mini_client():
     async def too_many():
         raise TooManyRequestsError()
 
+    @app.get("/too-many-hour")
+    async def too_many_hour():
+        raise TooManyRequestsError("Cota atingida.", retry_after=3600)
+
     @app.get("/boom")
     async def boom():
         raise RuntimeError("segredo interno")
@@ -96,6 +100,13 @@ async def test_too_many_has_retry_after(mini_client):
     assert r.status_code == 429
     assert r.headers["retry-after"] == "60"
     assert r.json() == {"error": "Muitas tentativas. Aguarde 1 minuto."}
+
+
+async def test_too_many_retry_after_is_configurable(mini_client):
+    r = await mini_client.get("/too-many-hour")
+    assert r.status_code == 429
+    assert r.headers["retry-after"] == "3600"
+    assert r.json() == {"error": "Cota atingida."}
 
 
 async def test_unhandled_is_500_without_leaking(mini_client):

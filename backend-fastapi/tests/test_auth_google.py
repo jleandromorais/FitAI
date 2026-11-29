@@ -48,7 +48,7 @@ async def test_google_creates_new_user(client, google):
     assert r.status_code == 200
     body = r.json()
     assert body["name"] == "Gabi" and body["email"] == "g@example.com"
-    assert security.decode_access_token(body["token"]) == "g@example.com"
+    assert security.decode_access_token(body["token"]).email == "g@example.com"
     (user,) = await all_users()
     assert user.google_id == "gid-1" and user.password is None
     assert user.refresh_token == security.hash_token(body["refreshToken"])

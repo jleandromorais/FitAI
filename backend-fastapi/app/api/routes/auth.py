@@ -1,8 +1,10 @@
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.messaging.audit import AuditPublisher, get_audit_publisher
+from app.models.user import User
 from app.schemas.auth import (
     AuthResponse,
     ErrorResponse,
@@ -102,10 +104,31 @@ async def forgot_password(
     "/reset-password",
     response_model=MessageResponse,
     summary="Redefine a senha com o token recebido por e-mail",
-    description="Invalida o refresh token ativo do usuário.",
+    description=(
+        "Invalida o refresh token ativo e todos os access tokens já emitidos para o usuário "
+        "(`token_version`)."
+    ),
 )
 async def reset_password(
     body: ResetPasswordRequest, service: AuthService = Depends(get_auth_service)
 ) -> MessageResponse:
     await service.reset_password(body)
     return MessageResponse(message="Senha redefinida com sucesso.")
+
+
+@router.post(
+    "/logout",
+    status_code=204,
+    summary="Encerra a sessão (rota nova, não existe no Spring)",
+    description=(
+        "Exige o access token. Invalida todos os access tokens já emitidos para o usuário e "
+        "apaga o refresh token. Como há um refresh por usuário, vale para todos os "
+        "dispositivos. Responde 204 sem corpo."
+    ),
+    responses={401: {"model": ErrorResponse, "description": "Token ausente ou inválido"}},
+)
+async def logout(
+    user: User = Depends(get_current_user), service: AuthService = Depends(get_auth_service)
+) -> Response:
+    await service.logout(user)
+    return Response(status_code=204)

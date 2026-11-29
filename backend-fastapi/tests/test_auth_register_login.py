@@ -22,7 +22,7 @@ async def test_register_ok(client):
     body = r.json()
     assert set(body) == {"token", "refreshToken", "name", "email"}
     assert body["name"] == "Ana" and body["email"] == "ana@example.com"
-    assert security.decode_access_token(body["token"]) == "ana@example.com"
+    assert security.decode_access_token(body["token"]).email == "ana@example.com"
 
     user = await get_user("ana@example.com")
     assert user.password.startswith("$2") and user.password != REG["password"]
@@ -66,7 +66,7 @@ async def test_login_ok(client):
     await client.post("/auth/register", json=REG)
     r = await client.post("/auth/login", json={"email": REG["email"], "password": REG["password"]})
     assert r.status_code == 200
-    assert security.decode_access_token(r.json()["token"]) == REG["email"]
+    assert security.decode_access_token(r.json()["token"]).email == REG["email"]
 
 
 async def test_login_wrong_password_and_unknown_email_are_identical(client):

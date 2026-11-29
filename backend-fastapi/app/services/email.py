@@ -1,4 +1,8 @@
-"""Envio de e-mail via API HTTPS da SendGrid (D4). Sem chave configurada, só loga o link."""
+"""Envio de e-mail via API HTTPS da SendGrid (D4).
+
+Sem chave configurada (só fora de produção), loga o link: com o token mascarado, ou inteiro
+quando `APP_ENV=development` foi definido explicitamente (M2).
+"""
 
 import logging
 
@@ -9,6 +13,12 @@ from app.core.config import get_settings
 log = logging.getLogger(__name__)
 
 SENDGRID_ENDPOINT = "https://api.sendgrid.com/v3/mail/send"
+VISIBLE_TOKEN_CHARS = 6
+
+
+def mask_token(token: str) -> str:
+    """Primeiros 6 caracteres + `...`: dá para correlacionar no log, não para usar o link."""
+    return f"{token[:VISIBLE_TOKEN_CHARS]}..."
 
 
 class EmailService:
@@ -24,9 +34,14 @@ class EmailService:
         )
 
         if not settings.sendgrid_api_key:
-            # Modo dev: sem provedor configurado, o link aparece só no log do servidor.
+            # Sem provedor (nunca em produção: a config não sobe). O token é uma credencial de
+            # 30 min; só vai inteiro para o log com APP_ENV=development explícito (M2).
+            if settings.log_full_reset_link:
+                logged = link
+            else:
+                logged = f"{settings.frontend_url}/reset-senha?token={mask_token(token)}"
             log.warning(
-                "SENDGRID_API_KEY ausente; e-mail de reset NÃO enviado. to=%s link=%s", to, link
+                "SENDGRID_API_KEY ausente; e-mail de reset NÃO enviado. to=%s link=%s", to, logged
             )
             return
 
