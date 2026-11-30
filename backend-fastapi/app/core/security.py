@@ -45,6 +45,20 @@ def dummy_password_hash() -> str:
     return _dummy_hash
 
 
+def jwt_algorithm(secret: str) -> str:
+    """Algoritmo pelo tamanho da chave, como o `Keys.hmacShaKeyFor` + `signWith` do Spring.
+
+    O frontend (`frontend/lib/auth-jwt.ts`, usado pelo `proxy.ts` e pelas rotas de fotos)
+    confere o token com essa mesma regra; HS256 fixo quebraria com segredos de 48+ bytes.
+    """
+    size = len(secret.encode("utf-8"))
+    if size >= 64:
+        return "HS512"
+    if size >= 48:
+        return "HS384"
+    return "HS256"
+
+
 class AccessClaims(NamedTuple):
     email: str
     version: int
@@ -60,7 +74,7 @@ def create_access_token(email: str, version: int, *, now: datetime | None = None
         "iat": issued,
         "exp": issued + timedelta(milliseconds=settings.jwt_expiration),
     }
-    return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
+    return jwt.encode(payload, settings.jwt_secret, algorithm=jwt_algorithm(settings.jwt_secret))
 
 
 def decode_access_token(token: str) -> AccessClaims | None:
@@ -69,11 +83,12 @@ def decode_access_token(token: str) -> AccessClaims | None:
     Token sem `ver` (inclusive os emitidos antes do M3) ou com `ver` que não seja inteiro é
     recusado (None).
     """
+    secret = get_settings().jwt_secret
     try:
         payload = jwt.decode(
             token,
-            get_settings().jwt_secret,
-            algorithms=["HS256"],
+            secret,
+            algorithms=[jwt_algorithm(secret)],  # um só: sem confusão de algoritmo
             options={"require": ["exp", "sub", "ver"]},
         )
     except jwt.PyJWTError:

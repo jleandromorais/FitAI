@@ -179,7 +179,7 @@ compose usam `redpanda:9092`.
 | `DATABASE_URL` / `TEST_DATABASE_URL` | Postgres da app / dos testes |
 | `CORS_ALLOWED_ORIGINS` | Lista JSON de origens permitidas |
 | `APP_ENV` | `development` (padrão), `test` ou `production`. Em `production` a app não sobe sem `SENDGRID_API_KEY`. O link de reset inteiro só vai para o log com `development` definido explicitamente |
-| `JWT_SECRET` | Segredo HS256 (obrigatório, mín. 32 bytes; valor começando com `CHANGE` é recusado) |
+| `JWT_SECRET` | Segredo do JWT (obrigatório, mín. 32 bytes; valor começando com `CHANGE` é recusado). O algoritmo segue o tamanho (HS256/384/512, como no Spring), e o frontend precisa do **mesmo valor** na variável `JWT_SECRET` dele |
 | `JWT_EXPIRATION` / `JWT_REFRESH_EXPIRATION` | Validade em ms (padrão 24h / 7 dias) |
 | `GOOGLE_CLIENT_ID` | Audience do idToken do Google (vazio = login Google recusado) |
 | `SENDGRID_API_KEY` / `SENDGRID_FROM` | E-mail de reset via SendGrid. Obrigatória com `APP_ENV=production`. Sem chave, nada é enviado e o link vai para o log com o token mascarado (inteiro só com `APP_ENV=development` explícito) |
@@ -266,7 +266,7 @@ no Railway ainda não foi feito.**
 |---|---|---|
 | `APP_ENV` | `production` | Exige `SENDGRID_API_KEY`; o token de reset nunca vai inteiro para o log |
 | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` | Referência ao Postgres do projeto (rede privada `*.railway.internal`). O Railway entrega `postgresql://`; a app troca o esquema por `postgresql+asyncpg://` (`normalize_database_url`, também no `alembic/env.py`) |
-| `JWT_SECRET` | novo, gerado com `python -c "import secrets; print(secrets.token_urlsafe(48))"` | Nunca o do Spring nem o do `.env` local. Mín. 32 bytes; começar com `CHANGE` é recusado |
+| `JWT_SECRET` | novo, gerado com `python -c "import secrets; print(secrets.token_urlsafe(48))"` | Nunca o do Spring nem o do `.env` local. Mín. 32 bytes; começar com `CHANGE` é recusado. **O mesmo valor vai no `JWT_SECRET` da Vercel** (ambiente que aponta para esta API): o `proxy.ts` e as rotas de fotos conferem o token no próprio Next |
 | `SENDGRID_API_KEY` | chave do SendGrid (nova, depois da rotação) | Obrigatória em produção (a app não sobe sem ela) |
 | `SENDGRID_FROM` | remetente verificado no SendGrid | Sem ela o envio falha |
 | `CORS_ALLOWED_ORIGINS` | `["https://<seu-frontend>.vercel.app"]` | **Lista JSON**; inclua o domínio de preview que for usar (sem barra no fim). Não aceita curinga |

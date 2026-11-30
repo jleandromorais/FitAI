@@ -142,7 +142,7 @@ async def test_token_without_ver_is_rejected(client):
     legacy = jwt.encode(
         {"sub": REG["email"], "exp": datetime.now(UTC) + timedelta(hours=1)},
         get_settings().jwt_secret,
-        algorithm="HS256",
+        algorithm=security.jwt_algorithm(get_settings().jwt_secret),
     )
     r = await client.get("/workouts", headers=bearer(legacy))
     assert r.status_code == 401

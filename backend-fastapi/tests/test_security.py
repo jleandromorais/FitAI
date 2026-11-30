@@ -38,7 +38,34 @@ def test_access_token_expired():
 
 
 def _signed(payload: dict) -> str:
-    return jwt.encode(payload, get_settings().jwt_secret, algorithm="HS256")
+    secret = get_settings().jwt_secret
+    return jwt.encode(payload, secret, algorithm=security.jwt_algorithm(secret))
+
+
+def test_jwt_algorithm_follows_key_size_like_spring_and_frontend():
+    # Mesma regra do Keys.hmacShaKeyFor (Spring) e do algForKeyLength (frontend/lib/auth-jwt.ts).
+    assert security.jwt_algorithm("a" * 32) == "HS256"
+    assert security.jwt_algorithm("a" * 47) == "HS256"
+    assert security.jwt_algorithm("a" * 48) == "HS384"
+    assert security.jwt_algorithm("a" * 63) == "HS384"
+    assert security.jwt_algorithm("a" * 64) == "HS512"
+    assert security.jwt_algorithm("é" * 32) == "HS512"  # conta bytes UTF-8, não caracteres
+
+
+def test_access_token_header_uses_key_size_algorithm(monkeypatch):
+    for size, alg in ((40, "HS256"), (50, "HS384"), (64, "HS512")):
+        monkeypatch.setattr(get_settings(), "jwt_secret", "k" * size)
+        token = security.create_access_token("a@b.com", 0)
+        assert jwt.get_unverified_header(token)["alg"] == alg
+        assert security.decode_access_token(token) == security.AccessClaims("a@b.com", 0)
+
+
+def test_access_token_with_other_algorithm_is_rejected(monkeypatch):
+    # Mesmo segredo, algoritmo diferente do esperado pelo tamanho: recusado (um só algoritmo).
+    monkeypatch.setattr(get_settings(), "jwt_secret", "k" * 64)
+    exp = datetime.now(UTC) + timedelta(hours=1)
+    token = jwt.encode({"sub": "a@b.com", "ver": 0, "exp": exp}, "k" * 64, algorithm="HS256")
+    assert security.decode_access_token(token) is None
 
 
 def test_access_token_without_ver_is_rejected():
@@ -71,7 +98,7 @@ def test_access_token_alg_none_and_garbage_rejected():
 
 
 def test_access_token_requires_exp():
-    token = jwt.encode({"sub": "a@b.com"}, get_settings().jwt_secret, algorithm="HS256")
+    token = _signed({"sub": "a@b.com"})
     assert security.decode_access_token(token) is None
 
 
